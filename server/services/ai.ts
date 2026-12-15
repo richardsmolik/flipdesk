@@ -70,6 +70,8 @@ export interface GenerateInput {
   comps?: Comp[];
   /** Try this AI first (best AI for the item's category, from the backtest). */
   prefer?: import("./llm.js").ProviderId;
+  /** What won this seller's own title A/B tests (see titleTest.ts). */
+  titleLessons?: string;
 }
 
 export async function generateListing(input: GenerateInput): Promise<{ draft: ListingDraft; demo: boolean; model?: string; provider?: string }> {
@@ -90,6 +92,7 @@ export async function generateListing(input: GenerateInput): Promise<{ draft: Li
     input.hint ? `Seller notes: ${input.hint}` : "",
     input.cost ? `Seller paid $${input.cost.toFixed(2)}.` : "",
     compsText,
+    input.titleLessons ?? "",
   ]
     .filter(Boolean)
     .join("\n\n");

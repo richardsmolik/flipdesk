@@ -20,8 +20,9 @@ import { aiIsLive, generateListing } from "./services/ai.js";
 import { breakdown, recommend } from "./services/fees.js";
 import { autoPushOn, claimExtensionJob, completeJob, crosslist, enqueue, failedUpdates, listingQty, processApiJobs, pushDelayMinutes, queueRevise, releaseHeld, retryUpdates, REVISE_FIELDS, requestDelist } from "./services/jobs.js";
 import { buyerHours, buyerHoursOn } from "./services/buyerHours.js";
-import { editLessons, editSuggestions } from "./services/editLessons.js";
-import { startTitleTest, stopTitleTest, titleTestFor, titleTestsTick } from "./services/titleTest.js";
+import { editLessons, editSuggestions, topLessonLine } from "./services/editLessons.js";
+import { startPriceTest, startTitleTest, startTitleTestBatch, stopTitleTest, testsOverview, titleLessonsPrompt, titleTestFor, titleTestLessons, titleTestsTick } from "./services/titleTest.js";
+import { fixFor } from "./services/updateFixes.js";
 import { applyUndo, bulkGroups, itemHistory, recordChanges, undoGroup } from "./services/history.js";
 import { researchPrice } from "./services/pricing.js";
 import { NeedsVariationError, cancelSale, recordSale, restock, saveVariations } from "./services/sync.js";
@@ -401,8 +402,23 @@ export function createApp(db: Db, opts: { uploadDir?: string; password?: string;
     await processApiJobs(db, 100);
     res.json({ retried: n, stillFailing: failedUpdates(db) });
   });
+  // One-tap fix for a refused update (remove the banned word, trim the title...), then send it again.
+  api.post("/failed-updates/:jobId/fix", async (req, res) => {
+    const f = failedUpdates(db).find((x) => x.jobId === Number(req.params.jobId));
+    if (!f) return void res.status(404).json({ error: "That update isn't failing anymore." });
+    const item = getItem(db, f.itemId)!;
+    const fix = fixFor(f.error, item, f.marketplace);
+    if (!fix?.apply) return void res.status(400).json({ error: "This one needs a change by hand.", fix });
+    const { field, value } = fix.apply;
+    db.prepare(`UPDATE items SET ${field} = ?, updated_at = datetime('now') WHERE id = ?`).run(field === "specifics" ? JSON.stringify(value) : (value as string | number), item.id);
+    if (field === "price") recordPriceChange(db, item.id, item.price, Number(value), "manual");
+    const batch = recordChanges(db, item.id, [{ field, old: (item as unknown as Record<string, unknown>)[field], new: value }], "fix");
+    const pushed = queueRevise(db, item.id, [...new Set([field, ...f.fields])], { oldPrice: item.price, batch, now: true });
+    await processApiJobs(db, 100);
+    res.json({ fixed: fix.label, pushed, stillFailing: failedUpdates(db), item: getItem(db, item.id) });
+  });
   // What kinds of edits have worked in this shop, and which apply to one item.
-  api.get("/edit-lessons", (_req, res) => void res.json(editLessons(db)));
+  api.get("/edit-lessons", (_req, res) => void res.json({ ...editLessons(db), top: topLessonLine(db) }));
   api.get("/items/:id/edit-suggestions", (req, res) => void res.json(editSuggestions(db, Number(req.params.id))));
   // Title A/B test.
   api.get("/items/:id/title-test", (req, res) => {
@@ -413,9 +429,33 @@ export function createApp(db: Db, opts: { uploadDir?: string; password?: string;
     const b = z.object({ b: z.string().trim().min(3).max(80), days: z.number().int().min(3).max(30).default(7) }).parse(req.body);
     res.json(startTitleTest(db, Number(req.params.id), b.b, b.days));
   });
+  // Price A/B test.
+  api.get("/items/:id/price-test", (req, res) => {
+    titleTestsTick(db);
+    res.json(titleTestFor(db, Number(req.params.id), Date.now(), "price"));
+  });
+  api.post("/items/:id/price-test", async (req, res) => {
+    const b = z.object({ b: z.number().positive().max(100000), days: z.number().int().min(3).max(30).default(7) }).parse(req.body);
+    res.json(startPriceTest(db, Number(req.params.id), Math.round(b.b * 100) / 100, b.days));
+  });
+  // Tests across the shop: start title tests on many stale items at once; results per batch.
+  api.get("/tests", (_req, res) => {
+    titleTestsTick(db);
+    const o = testsOverview(db);
+    const busy = new Set(o.tests.filter((t) => t.phase !== "done").map((t) => t.itemId));
+    res.json({ ...o, lessons: titleTestLessons(db), candidates: staleItems(db, 30, 100).filter((s) => !busy.has(s.id)).length });
+  });
+  api.post("/tests/title-batch", async (req, res) => {
+    const b = z.object({ itemIds: z.array(z.number().int()).max(25).optional(), count: z.number().int().min(1).max(25).default(10), days: z.number().int().min(3).max(30).default(7) }).parse(req.body ?? {});
+    const busy = new Set(testsOverview(db).tests.filter((t) => t.phase !== "done").map((t) => t.itemId));
+    const ids = b.itemIds ?? staleItems(db, 30, 100).map((s) => s.id).filter((id) => !busy.has(id) && getItem(db, id)?.listings.some((l) => l.status === "active")).slice(0, b.count);
+    if (!ids.length) return void res.status(400).json({ error: "No items to test: tests need live listings unsold for 30+ days without a test running." });
+    const r = await startTitleTestBatch(db, ids, async (id) => (await suggestFreshTitle(db, id)).title, b.days);
+    res.json(r);
+  });
   api.post("/items/:id/title-test/stop", async (req, res) => {
     const b = z.object({ keep: z.enum(["a", "b"]).default("a") }).parse(req.body ?? {});
-    const t = stopTitleTest(db, Number(req.params.id), b.keep);
+    const t = stopTitleTest(db, Number(req.params.id), b.keep); // stops whichever test (title or price) is running
     await processApiJobs(db);
     res.json(t);
   });
@@ -550,7 +590,7 @@ export function createApp(db: Db, opts: { uploadDir?: string; password?: string;
     const usedComps = comps.some((c) => c.source !== "demo") ? comps : undefined;
     const known = itemId ? (db.prepare("SELECT category FROM items WHERE id = ?").get(itemId) as { category: string } | undefined) : undefined;
     const prefer = preferFor(db, known?.category);
-    const result = await generateListing({ photoPaths, hint, cost, comps: usedComps, prefer });
+    const result = await generateListing({ photoPaths, hint, cost, comps: usedComps, prefer, titleLessons: titleLessonsPrompt(db) });
     if (result.demo) return void res.json({ ...result, uploaded: photoPaths });
     const provider = result.provider as ProviderId | undefined;
     // Learn from results: correct this AI's known lean, get a second opinion on pricier items, remember the title.

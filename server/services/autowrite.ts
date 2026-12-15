@@ -5,6 +5,7 @@
  * phone and the computer can show them.
  */
 import fs from "node:fs";
+import { titleLessonsPrompt } from "./titleTest.js";
 import { getItem, getSetting, logActivity, setSetting, type Db } from "../db.js";
 import { generateListing, type ListingDraft } from "./ai.js";
 import { correctPrices, preferFor, recordAiTitle, savePriceWhy } from "./aiInsights.js";
@@ -58,7 +59,7 @@ export async function runAutoWrite(db: Db, itemId: number) {
   setStatus(db, itemId, { state: "writing" });
   try {
     const comps = item.notes ? (await researchPrice(db, item.notes)).comps.filter((c) => c.source !== "demo") : [];
-    const { draft, demo, provider, model } = await generateListing({ photoPaths: paths, hint: item.notes || undefined, cost: item.cost || undefined, comps: comps.length ? comps : undefined, prefer: preferFor(db, item.category) });
+    const { draft, demo, provider, model } = await generateListing({ photoPaths: paths, hint: item.notes || undefined, cost: item.cost || undefined, comps: comps.length ? comps : undefined, prefer: preferFor(db, item.category), titleLessons: titleLessonsPrompt(db) });
     if (!demo) {
       const corr = correctPrices(db, provider as ProviderId | undefined, draft); // known lean of this AI, from your backtest
       const p = draft.price;

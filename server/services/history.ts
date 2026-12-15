@@ -117,7 +117,7 @@ export function itemHistory(db: Db, itemId: number): HistoryEvent[] {
       at: first.at,
       batch,
       source: first.source,
-      title: first.source === "edit" ? "You changed" : first.source.startsWith("undo") ? "Undone" : first.source === "fresh title" ? "Fresh title" : first.source === "bulk" ? "Bulk change" : first.source === "title test" ? "Title test" : first.source,
+      title: first.source === "edit" ? "You changed" : first.source.startsWith("undo") ? "Undone" : first.source === "fresh title" ? "Fresh title" : first.source === "bulk" ? "Bulk change" : first.source === "title test" ? "Title test" : first.source === "price test" ? "Price test" : first.source,
       changes: rs.map((r) => {
         const fmt = (v: unknown) => (r.field === "price" && typeof v === "number" ? "$" + v.toFixed(2) : show(v));
         return { field: r.field, old: fmt(JSON.parse(r.old_value)), new: fmt(JSON.parse(r.new_value)) };
@@ -129,7 +129,7 @@ export function itemHistory(db: Db, itemId: number): HistoryEvent[] {
       seq: first.id,
     });
   }
-  for (const p of db.prepare("SELECT old_price, new_price, reason, at FROM price_changes WHERE item_id = ? AND reason NOT IN ('manual', 'bulk')").all(itemId) as { old_price: number; new_price: number; reason: string; at: string }[])
+  for (const p of db.prepare("SELECT old_price, new_price, reason, at FROM price_changes WHERE item_id = ? AND reason NOT IN ('manual', 'bulk', 'price_test')").all(itemId) as { old_price: number; new_price: number; reason: string; at: string }[])
     events.push({ kind: "drop", at: p.at, title: `${p.reason === "auto_drop" ? "Automatic price drop" : p.reason === "smart_drop" ? "Smart price drop" : "Price change"}: $${p.old_price.toFixed(2)} → $${p.new_price.toFixed(2)}` });
   // One line per site (a site with one listing per size shows a count).
   const bySite = new Map<string, { at: string; n: number }>();

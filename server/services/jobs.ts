@@ -4,6 +4,7 @@ import { MARKETPLACES, type MarketplaceId } from "../marketplaces/registry.js";
 import { saveProblem, withRecording } from "./replay.js";
 import { ebayIsLive } from "../marketplaces/ebay.js";
 import { buyerHoursOn, nextBuyerTime } from "./buyerHours.js";
+import { fixFor } from "./updateFixes.js";
 
 /** Units to offer on a marketplace: all remaining units, or 1 on single-quantity sites. */
 export function listingQty(m: MarketplaceId, remaining: number) {
@@ -331,16 +332,22 @@ export function failedUpdates(db: Db) {
        ORDER BY j.id DESC LIMIT 100`,
     )
     .all() as { id: number; item_id: number; marketplace: string; type: string; result: string | null; payload: string | null; updated_at: string; title: string; sku: string }[];
-  return rows.map((r) => ({
-    jobId: r.id,
-    itemId: r.item_id,
-    title: r.title,
-    sku: r.sku,
-    marketplace: MARKETPLACES[r.marketplace as MarketplaceId]?.name ?? r.marketplace,
-    fields: r.type === "update" ? ["price"] : (readPayload(r.payload).fields ?? []),
-    error: (JSON.parse(r.result ?? "{}") as { error?: string }).error ?? "unknown error",
-    at: r.updated_at,
-  }));
+  return rows.map((r) => {
+    const marketplace = MARKETPLACES[r.marketplace as MarketplaceId]?.name ?? r.marketplace;
+    const error = (JSON.parse(r.result ?? "{}") as { error?: string }).error ?? "unknown error";
+    const item = getItem(db, r.item_id);
+    return {
+      jobId: r.id,
+      itemId: r.item_id,
+      title: r.title,
+      sku: r.sku,
+      marketplace,
+      fields: r.type === "update" ? ["price"] : (readPayload(r.payload).fields ?? []),
+      error,
+      at: r.updated_at,
+      fix: item ? fixFor(error, item, marketplace) : null,
+    };
+  });
 }
 
 /** Try failed updates again (all of them, or the given job ids). They go now, not at the next batch time. */

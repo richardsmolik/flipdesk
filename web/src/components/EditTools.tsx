@@ -3,37 +3,50 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { timeAgo, toast } from "../ui";
 
-/* ---------- Title A/B test (item page) ---------- */
+/* ---------- A/B tests on one item: title or price (item page) ---------- */
 interface Phase { days: number; views: number; watchers: number; viewsPerDay: number; sold: boolean }
-interface Test { a: string; b: string; days: number; phase: "a" | "b" | "done"; nextAt: string | null; aStats: Phase | null; bStats: Phase | null; winner: "a" | "b" | null; note: string | null; endedAt: string | null }
+export interface Test { id: number; itemId: number; field: "title" | "price"; a: string; b: string; days: number; phase: "a" | "b" | "done"; nextAt: string | null; aStats: Phase | null; bStats: Phase | null; winner: "a" | "b" | null; note: string | null; endedAt: string | null; startedAt: string }
 
 const until = (iso: string) => {
   const d = Math.ceil((Date.parse(iso) - Date.now()) / 86400_000);
   return d <= 0 ? "within the hour" : `in ${d} day${d === 1 ? "" : "s"}`;
 };
-const statLine = (s: Phase | null) => (s ? `${s.viewsPerDay} views/day (${s.views} in ${s.days} days)${s.watchers ? `, +${s.watchers} watcher${s.watchers === 1 ? "" : "s"}` : ""}` : "not started");
+export const statLine = (s: Phase | null) => (s ? `${s.viewsPerDay} views/day (${s.views} in ${s.days} days)${s.watchers ? `, +${s.watchers} watcher${s.watchers === 1 ? "" : "s"}` : ""}` : "not started");
+export const showVal = (field: Test["field"], v: string) => (field === "price" ? `$${Number(v).toFixed(2)}` : v);
 
-export function TitleTest({ itemId, live, title, onChanged }: { itemId: number; live: boolean; title: string; onChanged: () => void }) {
-  const [t, setT] = useState<Test | null | undefined>(undefined);
+export function ItemTests({ itemId, live, title, price, onChanged }: { itemId: number; live: boolean; title: string; price: number; onChanged: () => void }) {
+  const [tests, setTests] = useState<{ title: Test | null; price: Test | null } | null>(null);
+  const [field, setField] = useState<Test["field"]>("title");
   const [b, setB] = useState("");
   const [days, setDays] = useState(7);
   const [busy, setBusy] = useState(false);
-  const load = () => api.get<Test | null>(`/api/items/${itemId}/title-test`).then(setT).catch(() => setT(null));
+  const load = () =>
+    Promise.all([api.get<Test | null>(`/api/items/${itemId}/title-test`), api.get<Test | null>(`/api/items/${itemId}/price-test`)])
+      .then(([t, p]) => setTests({ title: t, price: p }))
+      .catch(() => setTests({ title: null, price: null }));
   useEffect(() => void load(), [itemId]);
-  if (t === undefined || (!live && (!t || t.phase === "done"))) return null;
+  if (!tests) return null;
+  const running = [tests.title, tests.price].find((t) => t && t.phase !== "done") ?? null;
+  const last = [tests.title, tests.price].filter((t): t is Test => Boolean(t && t.phase === "done")).sort((x, y) => (y.endedAt ?? "").localeCompare(x.endedAt ?? ""))[0];
+  if (!live && !running) return null;
   const err = (e: unknown) => toast((e as Error).message, "err");
-  const running = t && t.phase !== "done";
+  const cur = field === "price" ? `$${price.toFixed(2)}` : title;
   return (
     <details className="card p-4 text-sm" open={Boolean(running)}>
-      <summary className="cursor-pointer font-semibold">🆎 Title test {running ? <span className="font-normal text-sky-300">running: title {t.phase.toUpperCase()}</span> : t?.winner ? <span className="font-normal text-zinc-400">last: {t.winner.toUpperCase()} won</span> : null}</summary>
+      <summary className="cursor-pointer font-semibold">
+        🆎 A/B test {running ? <span className="font-normal text-sky-300">running: {running.field} {running.phase.toUpperCase()}</span> : last?.winner ? <span className="font-normal text-zinc-400">last {last.field} test: {last.winner.toUpperCase()} won</span> : null}
+      </summary>
       {running ? (
         <div className="mt-3 space-y-2">
-          <div className={t.phase === "a" ? "font-medium" : "text-zinc-400"}>A: {t.a}<div className="text-xs text-zinc-500">{statLine(t.aStats)}</div></div>
-          <div className={t.phase === "b" ? "font-medium" : "text-zinc-400"}>B: {t.b}<div className="text-xs text-zinc-500">{statLine(t.bStats)}</div></div>
-          <p className="text-xs text-zinc-500">{t.phase === "a" ? `Switches every live listing to B ${until(t.nextAt!)}.` : `Picks the winner ${until(t.nextAt!)} and keeps it.`} A sale ends the test early. Changing the title yourself stops it.</p>
+          <div className={running.phase === "a" ? "font-medium" : "text-zinc-400"}>A: {showVal(running.field, running.a)}<div className="text-xs text-zinc-500">{statLine(running.aStats)}</div></div>
+          <div className={running.phase === "b" ? "font-medium" : "text-zinc-400"}>B: {showVal(running.field, running.b)}<div className="text-xs text-zinc-500">{statLine(running.bStats)}</div></div>
+          <p className="text-xs text-zinc-500">
+            {running.phase === "a" ? `Switches every live listing to B ${until(running.nextAt!)}.` : `Picks the winner ${until(running.nextAt!)} and keeps it.`} A sale ends the test early. Changing the {running.field} yourself stops it.
+            {running.field === "price" ? " The lower price is only kept if it brings clearly more interest (more watchers and 30%+ more views)." : ""} Automatic price drops skip this item while it's tested.
+          </p>
           <div className="flex gap-2">
             {(["a", "b"] as const).map((k) => (
-              <button key={k} className="btn-ghost text-xs" onClick={async () => { try { await api.post(`/api/items/${itemId}/title-test/stop`, { keep: k }); toast(`Stopped. Kept title ${k.toUpperCase()}.`); onChanged(); void load(); } catch (e) { err(e); } }}>
+              <button key={k} className="btn-ghost text-xs" onClick={async () => { try { await api.post(`/api/items/${itemId}/title-test/stop`, { keep: k }); toast(`Stopped. Kept ${k.toUpperCase()}.`); onChanged(); void load(); } catch (e) { err(e); } }}>
                 Stop, keep {k.toUpperCase()}
               </button>
             ))}
@@ -41,31 +54,57 @@ export function TitleTest({ itemId, live, title, onChanged }: { itemId: number; 
         </div>
       ) : (
         <div className="mt-3 space-y-2">
-          {t?.note && <p className="rounded-md border border-zinc-800 p-2 text-xs text-zinc-300">Last test ({timeAgo(t.endedAt)}): {t.note}</p>}
-          <p className="text-xs text-zinc-400">Not sure which title is better? Run your title (A) for a while, then a new one (B) for the same time. FlipDesk counts views per day on your live listings and keeps the winner. Free, no AI needed.</p>
-          <div className="text-xs text-zinc-500">A (now): {title}</div>
-          <input className="input" maxLength={80} placeholder="Title B" value={b} onChange={(e) => setB(e.target.value)} />
+          {last?.note && <p className="rounded-md border border-zinc-800 p-2 text-xs text-zinc-300">Last {last.field} test ({timeAgo(last.endedAt)}): {last.note}</p>}
+          <div className="flex gap-1">
+            {(["title", "price"] as const).map((f) => (
+              <button key={f} className={`rounded-md px-2 py-1 text-xs ${field === f ? "bg-zinc-700 text-white" : "text-zinc-400 hover:text-zinc-200"}`} onClick={() => (setField(f), setB(""))}>
+                Test a {f}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-zinc-400">
+            {field === "title"
+              ? "Run your title (A) for a while, then a new one (B) for the same time. FlipDesk counts views per day on your live listings and keeps the winner."
+              : "Run your price (A), then price B for the same time. Lower only wins if it brings clearly more interest, so you don't give money away for views alone."}{" "}
+            Free, no AI needed.
+          </p>
+          <div className="text-xs text-zinc-500">A (now): {cur}</div>
+          {field === "title" ? (
+            <input className="input" maxLength={80} placeholder="Title B" value={b} onChange={(e) => setB(e.target.value)} />
+          ) : (
+            <input className="input" type="number" step="0.01" min="0.01" placeholder="Price B" value={b} onChange={(e) => setB(e.target.value)} />
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <select className="input w-auto py-1 text-xs" value={days} onChange={(e) => setDays(Number(e.target.value))}>
               <option value={5}>5 days each</option>
               <option value={7}>7 days each</option>
               <option value={14}>14 days each</option>
             </select>
+            {field === "title" ? (
+              <button className="btn-ghost text-xs" disabled={busy} onClick={async () => { setBusy(true); try { setB((await api.post<{ title: string }>(`/api/items/${itemId}/fresh-title`)).title); } catch (e) { err(e); } finally { setBusy(false); } }}>
+                {busy ? "Thinking…" : "✨ Suggest B"}
+              </button>
+            ) : (
+              <button className="btn-ghost text-xs" onClick={() => setB((Math.round(price * 0.9 * 100) / 100).toFixed(2))}>10% lower</button>
+            )}
             <button
-              className="btn-ghost text-xs"
-              disabled={busy}
+              className="btn-primary text-xs"
+              disabled={field === "title" ? b.trim().length < 3 : !(Number(b) > 0)}
               onClick={async () => {
-                setBusy(true);
-                try { setB((await api.post<{ title: string }>(`/api/items/${itemId}/fresh-title`)).title); } catch (e) { err(e); } finally { setBusy(false); }
+                try {
+                  await api.post(`/api/items/${itemId}/${field}-test`, field === "title" ? { b, days } : { b: Number(b), days });
+                  toast(`Test started. ${field === "title" ? "Title" : "Price"} A runs ${days} days, then B.`);
+                  setB("");
+                  void load();
+                } catch (e) {
+                  err(e);
+                }
               }}
             >
-              {busy ? "Thinking…" : "✨ Suggest B"}
-            </button>
-            <button className="btn-primary text-xs" disabled={b.trim().length < 3} onClick={async () => { try { await api.post(`/api/items/${itemId}/title-test`, { b, days }); toast(`Test started. Title A runs ${days} days, then B.`); setB(""); void load(); } catch (e) { err(e); } }}>
               Start test
             </button>
           </div>
-          <p className="text-xs text-zinc-500">{b.length}/80 · Views come from eBay's traffic report and the extension, so give it a site that reports views.</p>
+          <p className="text-xs text-zinc-500">{field === "title" ? `${b.length}/80 · ` : ""}Views come from eBay's traffic report and the extension, so it needs a site that reports views. <Link className="underline" to="/tests">All tests</Link></p>
         </div>
       )}
     </details>
@@ -96,12 +135,13 @@ export function EditTips({ itemId }: { itemId: number }) {
 interface Lesson { kind: string; label: string; cases: number; helped: number; helpedPct: number; avgViewsPct: number | null; soldWithin14: number; verdict: "helps" | "mixed" | "no help" }
 const VERDICT: Record<Lesson["verdict"], string> = { helps: "text-green-400", mixed: "text-zinc-400", "no help": "text-amber-300" };
 export function EditLessons() {
-  const [l, setL] = useState<{ lessons: Lesson[]; cases: number } | null>(null);
+  const [l, setL] = useState<{ lessons: Lesson[]; cases: number; top: { text: string } | null } | null>(null);
   useEffect(() => void api.get<typeof l>("/api/edit-lessons").then(setL).catch(() => setL(null)), []);
   if (!l?.lessons.length) return null;
   return (
     <details className="card p-4 text-sm">
       <summary className="cursor-pointer font-semibold">📈 What edits work for you <span className="font-normal text-zinc-500">({l.cases} changes measured)</span></summary>
+      {l.top && <p className="mt-2 text-sm text-emerald-300">{l.top.text.replace(/^📈 /, "")}</p>}
       <table className="mt-3 w-full text-left text-xs">
         <thead className="text-zinc-500"><tr><th className="py-1">Kind of change</th><th>Helped</th><th>Views</th><th>Verdict</th></tr></thead>
         <tbody>
@@ -121,7 +161,8 @@ export function EditLessons() {
 }
 
 /* ---------- Updates that didn't reach a live listing (dashboard) ---------- */
-interface Failed { jobId: number; itemId: number; title: string; marketplace: string; fields: string[]; error: string; at: string }
+interface Fix { kind: string; label: string; apply?: { field: string; value: unknown }; href?: string }
+interface Failed { jobId: number; itemId: number; title: string; marketplace: string; fields: string[]; error: string; at: string; fix: Fix | null }
 export function FailedUpdates() {
   const [f, setF] = useState<Failed[]>([]);
   const [busy, setBusy] = useState(false);
@@ -154,8 +195,33 @@ export function FailedUpdates() {
             <div className="min-w-0">
               <Link to={`/items/${x.itemId}`} className="hover:underline">{x.title}</Link>
               <span className="block text-xs text-zinc-500">{x.marketplace} · {x.fields.join(", ")} · {timeAgo(x.at)} · <span className="text-amber-300">{x.error}</span></span>
+              {x.fix && <span className="block text-xs text-emerald-300">💡 {x.fix.label}</span>}
             </div>
-            <button className="btn-ghost text-xs" disabled={busy} onClick={() => void retry([x.jobId])}>Retry</button>
+            <div className="flex shrink-0 gap-1">
+              {x.fix?.apply && (
+                <button
+                  className="btn-primary text-xs"
+                  disabled={busy}
+                  title={x.fix.label}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const r = await api.post<{ fixed: string; stillFailing: Failed[] }>(`/api/failed-updates/${x.jobId}/fix`);
+                      setF(r.stillFailing);
+                      toast(r.stillFailing.some((y) => y.itemId === x.itemId) ? `Done: ${r.fixed}. ${x.marketplace} still refused; see the new reason.` : `Done: ${r.fixed}. Sent again.`);
+                    } catch (e) {
+                      toast((e as Error).message, "err");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Fix it
+                </button>
+              )}
+              {x.fix?.href && !x.fix.apply && <Link className="btn-ghost text-xs" to={x.fix.href}>Open</Link>}
+              <button className="btn-ghost text-xs" disabled={busy} onClick={() => void retry([x.jobId])}>Retry</button>
+            </div>
           </li>
         ))}
       </ul>

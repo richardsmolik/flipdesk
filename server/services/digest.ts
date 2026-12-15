@@ -1,5 +1,6 @@
 /** Weekly summary pushed to your phone (default: Monday 8am, your time zone). */
 import { weeklyTodo } from "./weeklyTodo.js";
+import { topLessonLine } from "./editLessons.js";
 import { getSetting, type Db } from "../db.js";
 import { MARKETPLACES, type MarketplaceId } from "../marketplaces/registry.js";
 import { notify, type NotifySettings } from "./alerts.js";
@@ -94,6 +95,12 @@ export function buildDigest(db: Db) {
     five = weeklyTodo(db);
   } catch {
     five = [];
+  }
+  try {
+    const lesson = topLessonLine(db);
+    if (lesson) lines.push(lesson.text);
+  } catch {
+    /* lessons are a bonus */
   }
   if (five.length) lines.push(`👉 This week:\n${five.map((t, i) => `${i + 1}. ${t.title}${t.detail ? ` (${t.detail})` : ""}`).join("\n")}`);
   else if (todo.length) lines.push(`👉 This week: ${todo.join(" · ")}`);

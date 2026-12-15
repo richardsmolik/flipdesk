@@ -9,6 +9,7 @@
  * - Monthly report card: re-runs the backtest on new sales and tells you if the best AI changed.
  */
 import fs from "node:fs";
+import { titleLessonsPrompt } from "./titleTest.js";
 import { z } from "zod/v4";
 import type { Db } from "../db.js";
 import { getSetting, setSetting } from "../db.js";
@@ -285,7 +286,7 @@ export async function suggestFreshTitle(db: Db, itemId: number) {
     {
       task: "title-rewrite",
       system: "You rewrite resale listing titles so more buyers find them in eBay/Poshmark/Mercari search. Keep every fact true (never invent brand, model, size or material). Use the words buyers type; lead with brand and item.",
-      text: [`This listing hasn't sold in 30+ days. Current title: ${it.title}`, it.brand && `Brand: ${it.brand}`, it.category && `Category: ${it.category}`, it.size && `Size: ${it.size}`, it.color && `Color: ${it.color}`, `Item specifics: ${it.specifics}`, sold.length ? `Titles of similar items that sold:\n${sold.join("\n")}` : ""]
+      text: [`This listing hasn't sold in 30+ days. Current title: ${it.title}`, it.brand && `Brand: ${it.brand}`, it.category && `Category: ${it.category}`, it.size && `Size: ${it.size}`, it.color && `Color: ${it.color}`, `Item specifics: ${it.specifics}`, sold.length ? `Titles of similar items that sold:\n${sold.join("\n")}` : "", titleLessonsPrompt(db)]
         .filter(Boolean)
         .join("\n"),
       effort: "low",

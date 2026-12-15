@@ -5,6 +5,7 @@ import type { MarketplaceId } from "../marketplaces/registry.js";
 import { enqueue, requestDelist } from "./jobs.js";
 import { advise, learn, recordPriceChange } from "./priceAdvice.js";
 import { newGroupId, recordChanges } from "./history.js";
+import { itemsInTest } from "./titleTest.js";
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -158,7 +159,9 @@ export function applyAutoPriceDrops(db: Db) {
     )
     .all() as { id: number; price: number; min_price: number | null; category: string; age: number | null }[];
   const now = Date.now();
+  const testing = itemsInTest(db); // a running title/price test would be spoiled by a drop
   const due = rows
+    .filter((d) => !testing.has(d.id))
     .map((d) => ({ ...d, r: ruleFor(d.category) }))
     .filter((d) => d.r && d.age !== null && d.age >= d.r.afterDays)
     .filter((d) => {

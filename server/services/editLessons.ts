@@ -96,12 +96,10 @@ export function editLessons(db: Db): { lessons: Lesson[]; cases: number; needed:
   return { lessons, cases, needed: MIN_CASES };
 }
 
-/** Kinds that have helped in this shop and still apply to this item, best first. */
-export function editSuggestions(db: Db, itemId: number) {
-  const item = getItem(db, itemId);
-  if (!item) return [];
+/** Whether a kind of change still applies to an item, and how to do it. */
+function appliesTo(item: Item): Record<Kind, { ok: boolean; how: string }> {
   const listedDays = Math.max(0, ...item.listings.filter((l) => l.status === "active" && l.listed_at).map((l) => (Date.now() - Date.parse(l.listed_at!.replace(" ", "T") + "Z")) / 86400_000));
-  const applies: Record<Kind, { ok: boolean; how: string }> = {
+  return {
     brand: { ok: Boolean(item.brand) && !has(item.title, item.brand), how: `Put “${item.brand}” in the title` },
     size: { ok: Boolean(item.size) && !has(item.title, item.size), how: `Put the size (${item.size}) in the title` },
     longer: { ok: item.title.length < 60, how: `Use more of the 80 characters (now ${item.title.length}): add model, material, style` },
@@ -113,8 +111,35 @@ export function editSuggestions(db: Db, itemId: number) {
     description: { ok: (item.description ?? "").length < 200, how: "Write a fuller description (measurements, flaws, how it fits)" },
     details: { ok: Object.keys(item.specifics ?? {}).length < 5 || !item.brand, how: "Fill in more item details (brand, size, item specifics)" },
   };
+}
+
+/** Kinds that have helped in this shop and still apply to this item, best first. */
+export function editSuggestions(db: Db, itemId: number) {
+  const item = getItem(db, itemId);
+  if (!item) return [];
+  const applies = appliesTo(item);
   return editLessons(db)
     .lessons.filter((l) => l.verdict === "helps" && applies[l.kind].ok)
     .map((l) => ({ kind: l.kind, how: applies[l.kind].how, why: `${l.label}: helped ${l.helped} of ${l.cases} times in your shop${l.avgViewsPct !== null ? ` (views ${l.avgViewsPct > 0 ? "+" : ""}${l.avgViewsPct}% on average)` : ""}${l.soldWithin14 ? `, ${l.soldWithin14} sold within 2 weeks` : ""}.` }))
     .slice(0, 3);
+}
+
+/**
+ * The best lesson as one line for the Monday summary, with how many items it still applies to:
+ * "Adding the brand helped 4 of 5 times. 6 items still lack it."
+ */
+export function topLessonLine(db: Db) {
+  const top = editLessons(db).lessons.find((l) => l.verdict === "helps" && l.kind !== "reworded" && l.kind !== "raise");
+  if (!top) return null;
+  const active = db.prepare("SELECT id FROM items WHERE status = 'active' LIMIT 500").all() as { id: number }[];
+  let n = 0;
+  for (const a of active) {
+    const item = getItem(db, a.id);
+    if (item && item.listings.some((l) => l.status === "active") && appliesTo(item)[top.kind].ok) n++;
+  }
+  return {
+    kind: top.kind,
+    count: n,
+    text: `📈 What works for you: ${top.label.toLowerCase()} helped ${top.helped} of ${top.cases} times${n ? `. ${n} live item${n === 1 ? "" : "s"} could still use it.` : "."}`,
+  };
 }
